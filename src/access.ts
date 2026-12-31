@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { deviceStoreGeneration } from './storage.js'
 import type { DeviceSnapshot, DeviceStore, StoredDevice } from './storage.js'
 
@@ -130,8 +130,12 @@ export interface DeviceSummary {
 
 interface PairingWindow {
   readonly digest: Buffer
+  readonly watchCodeDigest: Buffer
+  watchFailedAttempts: number
   readonly expiresAt: number
 }
+
+const MAX_WATCH_CODE_ATTEMPTS = 5
 
 interface SessionRecord {
   readonly key: string
@@ -386,8 +390,8 @@ export class AccessController {
     })
   }
 
-  /** Open one short pairing window and return its one-time secret to a loopback caller only. */
-  async openPairing(requestedTtlMs?: number): Promise<{ token: string; expiresAt: number }> {
+  /** Open one short pairing window and return its one-time secret and 6-digit watch code. */
+  async openPairing(requestedTtlMs?: number): Promise<{ token: string; watchCode: string; expiresAt: number }> {
     this.requireInitialized()
     return this.exclusive(async () => {
       const ttl = requestedTtlMs ?? this.options.pairingTtlMs
@@ -395,9 +399,15 @@ export class AccessController {
         throw new AccessError(400, 'invalid_request')
       }
       const token = opaqueToken()
+      const watchCode = String(randomInt(0, 1_000_000)).padStart(6, '0')
       const expiresAt = this.now() + ttl
-      this.pairingWindow = Object.freeze({ digest: digest(token), expiresAt })
-      return Object.freeze({ token, expiresAt })
+      this.pairingWindow = {
+        digest: digest(token),
+        watchCodeDigest: digest(watchCode),
+        watchFailedAttempts: 0,
+        expiresAt,
+      }
+      return Object.freeze({ token, watchCode, expiresAt })
     })
   }
 
@@ -405,6 +415,70 @@ export class AccessController {
   private rejectPairingAttempt(sourceKey: string, now: number): never {
     if (!this.pairLimiter.take(sourceKey, now)) throw new AccessError(429, 'rate_limited')
     throw new AccessError(401, 'authentication_failed')
+  }
+
+  private async commitPairedDevice(label: string | undefined, client: string | undefined, now: number): Promise<PairingResult> {
+    const active = this.devices.filter(device => device.revokedAt === undefined && device.expiresAt > now)
+    if (active.length >= this.options.maxDevices) throw new AccessError(409, 'device_limit')
+
+    const deviceToken = opaqueToken()
+    const deviceId = randomBytes(16).toString('hex')
+    const device: StoredDevice = Object.freeze({
+      id: deviceId,
+      label: normalizeLabel(label, deviceId, client),
+      ...(client === undefined ? {} : { client }),
+      tokenDigest: digestHex(deviceToken),
+      createdAt: now,
+      expiresAt: now + this.options.deviceTtlMs,
+      lastSeenAt: now,
+      ...(this.options.pairingInstanceId === undefined ? {} : { nativeInstanceId: this.options.pairingInstanceId }),
+    })
+    const retained = this.devices.filter(candidate => candidate.revokedAt === undefined && candidate.expiresAt > now)
+    const next = [...retained, device]
+    await this.store.save(this.snapshot(next))
+    invalidateAuthorizedDevices(this.store)
+    this.devices = next
+    const session = this.createSession(device, now)
+    return Object.freeze({
+      ...session,
+      deviceToken,
+      deviceExpiresAt: device.expiresAt,
+    })
+  }
+
+  /** Consume the pairing window exactly once using the 6-digit watch code (burns after 5 wrong guesses). */
+  async pairWithWatchCode(sourceKey: string, code: string, label?: string, client?: string): Promise<PairingResult> {
+    this.requireInitialized()
+    const initialNow = this.now()
+    const trimmed = code.trim()
+    const initialWindow = this.pairingWindow
+    if (!/^[0-9]{6}$/u.test(trimmed) || initialWindow === undefined || initialWindow.expiresAt <= initialNow) {
+      if (initialWindow !== undefined && initialWindow.expiresAt <= initialNow) this.pairingWindow = undefined
+      this.rejectPairingAttempt(sourceKey, initialNow)
+    }
+    if (this.pairPending) throw new AccessError(429, 'rate_limited')
+    this.pairPending = true
+    try {
+      return await this.exclusive(async () => {
+        const now = this.now()
+        const window = this.pairingWindow
+        if (window === undefined || window.expiresAt <= now) {
+          if (window !== undefined && window.expiresAt <= now) this.pairingWindow = undefined
+          this.rejectPairingAttempt(sourceKey, now)
+        }
+        if (!matchesDigest(trimmed, window.watchCodeDigest)) {
+          window.watchFailedAttempts += 1
+          if (window.watchFailedAttempts >= MAX_WATCH_CODE_ATTEMPTS) {
+            this.pairingWindow = undefined
+          }
+          this.rejectPairingAttempt(sourceKey, now)
+        }
+        this.pairingWindow = undefined
+        return await this.commitPairedDevice(label ?? 'DSH Watch (HarmonyOS)', client, now)
+      })
+    } finally {
+      this.pairPending = false
+    }
   }
 
   /** Consume the pairing window exactly once and persist only the device-token digest. */
@@ -430,32 +504,7 @@ export class AccessController {
           this.rejectPairingAttempt(sourceKey, now)
         }
         this.pairingWindow = undefined
-        const active = this.devices.filter(device => device.revokedAt === undefined && device.expiresAt > now)
-        if (active.length >= this.options.maxDevices) throw new AccessError(409, 'device_limit')
-
-        const deviceToken = opaqueToken()
-        const deviceId = randomBytes(16).toString('hex')
-        const device: StoredDevice = Object.freeze({
-          id: deviceId,
-          label: normalizeLabel(label, deviceId, client),
-          ...(client === undefined ? {} : { client }),
-          tokenDigest: digestHex(deviceToken),
-          createdAt: now,
-          expiresAt: now + this.options.deviceTtlMs,
-          lastSeenAt: now,
-          ...(this.options.pairingInstanceId === undefined ? {} : { nativeInstanceId: this.options.pairingInstanceId }),
-        })
-        const retained = this.devices.filter(candidate => candidate.revokedAt === undefined && candidate.expiresAt > now)
-        const next = [...retained, device]
-        await this.store.save(this.snapshot(next))
-        invalidateAuthorizedDevices(this.store)
-        this.devices = next
-        const session = this.createSession(device, now)
-        return Object.freeze({
-          ...session,
-          deviceToken,
-          deviceExpiresAt: device.expiresAt,
-        })
+        return await this.commitPairedDevice(label, client, now)
       })
     } finally {
       this.pairPending = false

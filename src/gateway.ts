@@ -2471,6 +2471,30 @@ export class MobileAccessGateway {
     }, this.tlsEnabled)
   }
 
+  private async handleWatchPair(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const body = await readJsonObject(request, MAX_CONTROL_BODY_BYTES)
+    if (typeof body.code !== 'string' || (body.label !== undefined && typeof body.label !== 'string')) {
+      throw new HttpError(400, 'bad_request')
+    }
+    const result = await this.access.pairWithWatchCode(
+      request.socket.remoteAddress ?? 'unknown',
+      body.code,
+      body.label as string | undefined,
+      describeClient(request.headers['user-agent']),
+    )
+    sendJson(response, 201, {
+      instanceId: this.nativeResponseInstanceId(result),
+      ...this.nativeResponseInstallationIdentity(request),
+      ...this.nativeResponseIrohRelay(request),
+      deviceId: result.deviceId,
+      deviceToken: result.deviceToken,
+      deviceExpiresAt: result.deviceExpiresAt,
+      sessionToken: result.sessionToken,
+      csrfToken: result.csrfToken,
+      sessionExpiresAt: result.sessionExpiresAt,
+    }, this.tlsEnabled)
+  }
+
   private async handleNativeRenew(request: IncomingMessage, response: ServerResponse): Promise<void> {
     await this.withDeviceRequest(
       request, this.renewFailureLimiter, this.renewDeviceLimiter, this.renewInFlight,
@@ -2922,6 +2946,10 @@ export class MobileAccessGateway {
     }
     if (target.search === '' && request.method === 'POST' && target.decodedPathname === `${AUTH_PREFIX}/auth/native-pair`) {
       await this.handleNativePair(request, response)
+      return
+    }
+    if (target.search === '' && request.method === 'POST' && target.decodedPathname === `${AUTH_PREFIX}/auth/watch-pair`) {
+      await this.handleWatchPair(request, response)
       return
     }
     if (target.search === '' && request.method === 'POST' && target.decodedPathname === `${AUTH_PREFIX}/auth/native-renew`) {

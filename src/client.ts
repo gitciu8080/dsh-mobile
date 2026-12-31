@@ -2522,6 +2522,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   const remotePair = element('button', 'dsh-mobile-control__secondary'); remotePair.type = 'button'; remotePair.textContent = t('generateRemoteQr'); remotePair.disabled = true
   const remoteCopyLink = element('button', 'dsh-mobile-control__secondary'); remoteCopyLink.type = 'button'; remoteCopyLink.textContent = t('copyRemoteLink'); remoteCopyLink.disabled = true
   const remotePairLink = element('p', 'dsh-mobile-control__status'); remotePairLink.hidden = true
+  const remoteWatchCode = element('p', 'dsh-mobile-control__status'); remoteWatchCode.hidden = true
   const pairingValidity = element('p', 'dsh-mobile-control__component-status'); pairingValidity.hidden = true
   let activeRemotePairUrl = ''
   let activeRemotePairExpiresAt = 0
@@ -2723,7 +2724,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
   macosFolderHelpBody.append(macosFolderHelpNote)
   macosFolderHelp.append(macosFolderHelpSummary, macosFolderHelpBody)
   setupDetailsRow.append(macosFolderHelp)
-  remoteWorkspace.append(remoteStatus, remoteAccess, remoteGuide, remotePermission, providerSetupBody, remoteQr, pairingValidity, remotePairCode.detail, providerInstallRow, remoteActions, remotePairLink, setupDetailsRow)
+  remoteWorkspace.append(remoteStatus, remoteAccess, remoteGuide, remotePermission, providerSetupBody, remoteQr, pairingValidity, remotePairCode.detail, providerInstallRow, remoteActions, remoteWatchCode, remotePairLink, setupDetailsRow)
   const diagnosticsView = element('div', 'dsh-mobile-control__view is-diagnostics'); diagnosticsView.hidden = true
   // Paired-device management is its own page (like diagnostics), reached from the
   // LAN view's "Manage paired devices" button, instead of expanding inline.
@@ -3414,6 +3415,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       activeRemotePairExpiresAt = 0
       remotePairLink.hidden = true
       remotePairLink.textContent = ''
+      remoteWatchCode.hidden = true
+      remoteWatchCode.textContent = ''
       pairingValidity.hidden = true
       showQr('', remoteQr)
     }
@@ -3936,6 +3939,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (iroh) {
       remoteQr.hidden = true
       remotePairLink.hidden = true
+      remoteWatchCode.hidden = true
     }
     irohPair.disabled = !remoteReady || !iroh || remoteProviderBusy
     // The trigger now lives in the shared action row, so it must hide for the
@@ -3976,6 +3980,7 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     if (!remoteReady) {
       remotePairingGeneration += 1
       remotePairLink.hidden = true
+      remoteWatchCode.hidden = true
       activeRemotePairUrl = ''
       activeRemotePairExpiresAt = 0
       pairingValidity.hidden = true
@@ -3987,6 +3992,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       activeRemotePairUrl = ''
       remotePairLink.hidden = true
       remotePairLink.textContent = ''
+      remoteWatchCode.hidden = true
+      remoteWatchCode.textContent = ''
       showRemoteQrPlaceholder(t('pairingExpired'))
       pairingValidity.hidden = false
       pairingValidity.textContent = t('pairingExpired')
@@ -5207,6 +5214,8 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
     pairingValidity.hidden = true
     remotePairLink.hidden = true
     remotePairLink.textContent = ''
+    remoteWatchCode.hidden = true
+    remoteWatchCode.textContent = ''
     showQr('', remoteQr)
     const grantCode = remotePairCode.beginWindow()
     return controlRequestJson('/api/mobile-access/remote/pairing/open', { method: 'POST', body: '{}' }).then(async data => {
@@ -5224,6 +5233,16 @@ function installControl(): { remove: () => void; toggle: () => void; isOpen: () 
       remotePairLink.textContent = pairUrl
       remotePairLink.classList.add('is-key')
       remotePairLink.hidden = false
+      const watchCode = typeof data.watchCode === 'string' ? data.watchCode : ''
+      if (watchCode !== '') {
+        remoteWatchCode.textContent = `DSH Watch · ${watchCode}`
+        remoteWatchCode.classList.add('is-key')
+        remoteWatchCode.style.fontSize = '22px'
+        remoteWatchCode.style.fontWeight = '700'
+        remoteWatchCode.style.letterSpacing = '4px'
+        remoteWatchCode.style.textAlign = 'center'
+        remoteWatchCode.hidden = false
+      }
       grantCode()
       await copyRemotePairUrl()
     })
